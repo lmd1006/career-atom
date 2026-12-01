@@ -289,6 +289,11 @@
   .exp-group-h .exp-meta{font-size:11px;color:var(--muted)}
   .exp-group-h .exp-cnt{margin-left:auto;font-size:11px;color:var(--brand);background:var(--brand-soft);padding:3px 10px;border-radius:10px}
   .exp-group-body{padding:14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+  /* ---- AI 接入设置面板 ---- */
+  .ai-mode-card{border:1.5px solid var(--line);border-radius:10px;padding:11px 14px;margin-bottom:8px;cursor:pointer;transition:.15s}
+  .ai-mode-card:hover{border-color:var(--brand)}
+  .ai-mode-card.on{border-color:var(--brand);background:var(--brand-soft)}
+  .ai-mode-card input{cursor:pointer}
   /* ---- 已勾选原子拖动排序 ---- */
   .order-row{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--line,#e5eaf1);border-radius:8px;margin-bottom:6px;background:#fff;cursor:grab;transition:box-shadow .15s,opacity .15s}
   .order-row:hover{box-shadow:0 2px 8px rgba(37,99,235,.12);border-color:var(--brand)}
@@ -429,7 +434,7 @@
     <div class="topbar" data-page-node-id="yzVgcT75vLBcCHNTGkIZoH">
       <div data-page-node-id="VbY4zpMSX7iEKbzj6uICZC"><h2 id="topTitle" data-page-node-id="WAsNgsuVJOcvBdDRywXraj">工作台</h2><div class="crumb" id="topCrumb" data-page-node-id="XyYVThOonZUmUzjEvcPbs4">概览 / 你的求职进度</div></div>
       <div class="actions" data-page-node-id="YCsauX460VsRsk9T9HNgPY">
-        <button class="btn" id="aiStatus" onclick="toggleAI()" title="点击切换 真实AI / 本地演示模式" data-page-node-id="hah5oZC43eKHSCZsW8m5Yq">✦ AI 实时</button>
+        <button class="btn" id="aiStatus" onclick="openAISettings()" title="AI 接入设置：演示模式 / 自定义 API / WorkBuddy 网关" data-page-node-id="hah5oZC43eKHSCZsW8m5Yq">○ 演示模式</button>
         <button class="btn" onclick="openProfile()" title="编辑简历上的姓名与联系方式" data-page-node-id="6VKlXvvMfz7mbKIicEJ6jj">⚙ 我的信息</button>
         <button class="btn" onclick="openDataMgr()" title="清空或恢复示例数据" data-page-node-id="qhVOeppjdTZS7nGJRHh1T7">数据管理</button>
         <button class="btn primary" onclick="go('match')" data-page-node-id="IJOKbxM9FfnNMMPgdqphGk">+ 定制新简历</button>
@@ -569,6 +574,10 @@
 <div class="overlay" id="dataOverlay" onclick="if(event.target===this)closeDataMgr()" data-page-node-id="FSYoj1LOtlSziGqLdkvR44">
   <div class="modal" style="max-width:520px" data-page-node-id="6FnF8NQULp3Yoz9Uk4axgl"><div class="mh" data-page-node-id="MdWekyiFThZjmM4au4KQXw"><h3 data-page-node-id="mVyUMxHz6lypSFYYLx5F2s">数据管理</h3><span class="x" onclick="closeDataMgr()" data-page-node-id="fBSOzzOCT0ZKmyJKYKuhU0">×</span></div><div class="mb" id="dataBody" data-page-node-id="TvjDpR4uT8whITn3cG3l52"></div></div>
 </div>
+<!-- AI 接入设置 -->
+<div class="overlay" id="aiOverlay" onclick="if(event.target===this)closeAISettings()">
+  <div class="modal" style="max-width:560px"><div class="mh"><h3>AI 接入设置</h3><span class="x" onclick="closeAISettings()">×</span></div><div class="mb" id="aiBody"></div></div>
+</div>
 <div class="toast" id="toast" data-page-node-id="hrOGyftYnWSaVG3t71NGtT"></div>
 
 <script>
@@ -667,14 +676,50 @@ function uid(){ return 'u'+Date.now().toString(36)+Math.floor(Math.random()*1000
    AI LAYER  (WorkBuddy Cloud SDK · keyless LLM)
    ============================================================ */
 // publicConfig —— 可安全放在前端：publishableKey 本身无权限，服务端按发布域名校验 Origin
+/* ---- AI 接入：三档模式 ----
+   demo : 内置演示数据，零网络请求（默认——访客安全，链接公开也不消耗配额）
+   byok : 用户自备 OpenAI 兼容 API key（浏览器直连模型商，key 只存本地）
+   wb   : WorkBuddy Cloud 网关（消耗作者配额，需访问码解锁）        */
 const PUB = {
   endpoint: "https://career-atom.app.workbuddy.host",
   publishableKey: "wbpk_5DSRSIULo1w0w6zkVjTb2L_qotTOAC34Wf90o2A20ztKl0VPCWduw8j"
 };
+const WB_GATE_HASH = '0f0745ae29ef605f79a51a02274035757f80833e56837a75e5e713405fc55e0c'; // 访问码 SHA-256（明文不进代码）
 let cloud = null;
-let modelId = 'auto';          // 'auto' 来自云端 available 列表（平台基线模型）
-let AI_MODE = 'ai';            // 'ai' | 'demo'
+let modelId = 'auto';
+let AI_MODE = 'demo';          // 生效模式：'ai' | 'demo'（真实调用的实现由 aiCfg.mode 决定 byok / wb）
 let aiError = '';
+let aiCfg = {mode:'demo', baseUrl:'', apiKey:'', model:'', wbUnlocked:false};
+
+function loadAiCfg(){
+  try{
+    const c=JSON.parse(localStorage.getItem('careeratom_ai_cfg')||'{}');
+    return Object.assign({mode:'demo',baseUrl:'',apiKey:'',model:'',wbUnlocked:false}, (c&&typeof c==='object')?c:{});
+  }catch(e){ return {mode:'demo',baseUrl:'',apiKey:'',model:'',wbUnlocked:false}; }
+}
+function saveAiCfg(){ try{ localStorage.setItem('careeratom_ai_cfg',JSON.stringify(aiCfg)); }catch(e){} }
+function syncAIMode(){
+  aiCfg = loadAiCfg();
+  if(aiCfg.mode==='byok' && aiCfg.apiKey && aiCfg.baseUrl) AI_MODE='ai';
+  else if(aiCfg.mode==='wb' && aiCfg.wbUnlocked && cloud) AI_MODE='ai';
+  else AI_MODE='demo';
+  aiError='';
+}
+async function initAI(){
+  if(typeof WorkBuddyCloud!=='undefined'){
+    try{ cloud = WorkBuddyCloud.createWorkBuddyCloud({endpoint:PUB.endpoint, publishableKey:PUB.publishableKey}); }
+    catch(e){ cloud=null; }
+    if(cloud && loadAiCfg().mode==='wb'){
+      try{
+        const models = await cloud.llm.models.list();
+        const m = (models||[]).find(x=>x.disabled!==true);
+        if(m && m.id) modelId = m.id;
+      }catch(e){ /* 保留 'auto' */ }
+    }
+  }
+  syncAIMode();
+  setAIStatus();
+}
 
 function escapeHtml(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function extractJSON(text){
@@ -684,19 +729,6 @@ function extractJSON(text){
   const s=String(text).indexOf('{'),e=String(text).lastIndexOf('}');
   if(s>=0&&e>s){try{return JSON.parse(String(text).slice(s,e+1));}catch(err){}}
   throw new Error('模型输出不是合法 JSON');
-}
-async function initAI(){
-  if(typeof WorkBuddyCloud === 'undefined'){ AI_MODE='demo'; setAIStatus(); return; }
-  try{
-    cloud = WorkBuddyCloud.createWorkBuddyCloud({endpoint:PUB.endpoint, publishableKey:PUB.publishableKey});
-    try{
-      const models = await cloud.llm.models.list();
-      const m = (models||[]).find(x=>x.disabled!==true);
-      if(m && m.id) modelId = m.id;
-    }catch(e){ /* 保留 'auto'（来自云端 available） */ }
-    AI_MODE='ai';
-  }catch(e){ AI_MODE='demo'; }
-  setAIStatus();
 }
 async function streamLLM(base, jsonMode){
   let text='';
@@ -709,7 +741,32 @@ async function streamLLM(base, jsonMode){
   await run(jsonMode ? {response_format:{type:'json_object'}} : {});
   return text;
 }
+/* BYOK：浏览器直连 OpenAI 兼容接口（key 只存用户本地，不经过任何中间服务器） */
+async function callByok(systemPrompt, userPrompt, jsonMode){
+  const url=aiCfg.baseUrl.replace(/\/+$/,'')+'/chat/completions';
+  const res=await fetch(url,{
+    method:'POST',
+    headers:{'Content-Type':'application/json','Authorization':'Bearer '+aiCfg.apiKey},
+    body:JSON.stringify({
+      model: aiCfg.model||'deepseek-chat',
+      temperature:0.6,
+      messages:[{role:'system',content:systemPrompt},{role:'user',content:userPrompt}]
+    })
+  });
+  if(!res.ok){
+    const t=await res.text().catch(()=>'');
+    let msg='自定义 API 返回 '+res.status;
+    try{ const j=JSON.parse(t); if(j.error&&j.error.message) msg+='：'+String(j.error.message).slice(0,80); }catch(e){}
+    throw new Error(msg);
+  }
+  const data=await res.json();
+  const text=(data.choices&&data.choices[0]&&data.choices[0].message&&data.choices[0].message.content)||'';
+  if(!text) throw new Error('自定义 API 返回为空');
+  return jsonMode ? extractJSON(text) : text;
+}
 async function callLLM(systemPrompt, userPrompt, jsonMode){
+  if(AI_MODE!=='ai') throw new Error('演示模式不调用 AI');
+  if(aiCfg.mode==='byok') return callByok(systemPrompt, userPrompt, jsonMode);
   if(!cloud) throw new Error('AI 客户端未初始化');
   const base = {
     model: modelId,
@@ -730,24 +787,100 @@ async function callLLM(systemPrompt, userPrompt, jsonMode){
   return jsonMode ? extractJSON(text) : text;
 }
 function setAIStatus(){
+  syncAIMode();
   const el=document.getElementById('aiStatus');
   if(el){
-    if(AI_MODE==='ai' && !aiError){ el.textContent='✦ AI 实时'; el.className='btn ai-on'; }
+    if(AI_MODE==='ai' && !aiError){
+      el.textContent='✦ AI 实时 · '+(aiCfg.mode==='byok'?'自定义 API':'WorkBuddy');
+      el.className='btn ai-on';
+    }
     else if(aiError){ el.textContent='⚠ AI 异常 · 点击重试'; el.className='btn ai-err'; }
     else { el.textContent='○ 演示模式'; el.className='btn'; }
   }
   const badge=document.getElementById('dashAiBadge');
   if(badge){
-    if(AI_MODE==='ai' && !aiError){ badge.textContent='✦ 真实 AI 已连接 · 大模型实时分析'; badge.className='ai-badge'; }
-    else { badge.textContent='○ 本地演示模式 · 规则引擎模拟'; badge.className='ai-badge demo'; }
+    if(AI_MODE==='ai' && !aiError){
+      badge.textContent='✦ 真实 AI 已连接 · '+(aiCfg.mode==='byok'?'自定义 API（'+aiCfg.model+'）':'WorkBuddy 网关');
+      badge.className='ai-badge';
+    }
+    else { badge.textContent='○ 演示模式 · 内置演示数据，不调用 AI（点右上「AI 接入」启用真实模型）'; badge.className='ai-badge demo'; }
   }
 }
-function toggleAI(){
-  AI_MODE = (AI_MODE==='ai') ? 'demo' : 'ai';
-  aiError='';
-  if(AI_MODE==='ai' && !cloud){ initAI(); }
-  setAIStatus();
-  toast(AI_MODE==='ai' ? '已切换到真实 AI 模式' : '已切换到本地演示模式');
+/* ---- AI 接入设置面板 ---- */
+function openAISettings(){
+  const body=document.getElementById('aiBody');
+  const modeCard=(key,title,desc,on)=>{
+    return `<div class="ai-mode-card ${aiCfg.mode===key?'on':''}" onclick="pickAIMode('${key}')">
+      <div style="display:flex;align-items:center;gap:8px"><b style="font-size:13px">${title}</b>${on?'<span class="tag" style="font-size:10px">当前</span>':''}</div>
+      <div style="font-size:11.5px;color:var(--muted);margin-top:4px;line-height:1.5">${desc}</div>
+    </div>`;
+  };
+  const byokForm = aiCfg.mode==='byok' ? `
+    <div style="border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:10px" id="byokForm">
+      <div class="field"><label>接口地址（OpenAI 兼容 base URL）</label><input id="ai_baseUrl" value="${escapeHtml(aiCfg.baseUrl)}" placeholder="如 https://api.deepseek.com/v1"></div>
+      <div class="field"><label>API Key（只存你本地浏览器，不经过任何第三方）</label><input id="ai_apiKey" type="password" value="${escapeHtml(aiCfg.apiKey)}" placeholder="sk-..."></div>
+      <div class="field"><label>模型名</label><input id="ai_model" value="${escapeHtml(aiCfg.model)}" placeholder="如 deepseek-chat / gpt-4o-mini"></div>
+      <div style="font-size:11px;color:var(--muted);line-height:1.6">国内推荐 DeepSeek / 智谱 / Kimi，注册即有免费或低价额度；接口需支持 OpenAI 兼容的 /chat/completions。</div>
+    </div>` : '';
+  const wbSection = aiCfg.mode==='wb' ? `
+    <div style="border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:10px">
+      ${aiCfg.wbUnlocked
+        ? `<div style="font-size:12.5px;line-height:1.6">🔓 已解锁 WorkBuddy 网关 · 真实调用将<b style="color:var(--amber)">消耗作者配额</b><br><button class="btn" style="margin-top:8px" onclick="lockWB()">🔒 重新上锁（切回后访客不可用）</button></div>`
+        : `<div style="font-size:12.5px;margin-bottom:8px">🔒 该模式消耗作者 AI 配额，需访问码解锁</div>
+           <div style="display:flex;gap:8px"><input id="wb_gate" type="password" placeholder="输入访问码" style="flex:1"><button class="btn primary" onclick="unlockWB()">解锁</button></div>
+           <div id="wbGateMsg" style="font-size:11px;color:var(--red);margin-top:6px"></div>`}
+    </div>` : '';
+  body.innerHTML=`
+    <div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6">所有功能在任何模式下都完整可用；只有「AI 拆解 / 补全 / JD 匹配 / 简历改写」四个动作依赖真实模型，其余为内置规则。</div>
+    ${modeCard('demo','○ 演示模式（默认）','不发起任何 AI 请求，使用内置演示数据走完全部流程。适合浏览与体验交互。',AI_MODE==='demo')}
+    ${modeCard('byok','🔑 自定义 API（BYOK）','填入你自己的 OpenAI 兼容 API Key，浏览器直连模型商，消耗的是你自己的额度。')}
+    ${modeCard('wb','✦ WorkBuddy 网关','作者部署的免密钥通道，真实 AI 调用消耗作者配额——需访问码解锁，防止公开链接被滥用。')}
+    ${byokForm}
+    ${wbSection}
+    <div class="form-foot" style="margin-top:14px">
+      <button class="btn" onclick="closeAISettings()">取消</button>
+      <button class="btn primary" onclick="saveAISettings()">保存并应用</button>
+    </div>`;
+  document.getElementById('aiOverlay').classList.add('show');
+}
+function closeAISettings(){document.getElementById('aiOverlay').classList.remove('show');}
+function pickAIMode(k){
+  aiCfg.mode=k; saveAiCfg(); syncAIMode(); setAIStatus(); openAISettings(); // 重渲染面板显示对应表单
+}
+function saveAISettings(){
+  if(aiCfg.mode==='byok'){
+    const g=id=>{const el=document.getElementById(id);return el?el.value.trim():''};
+    aiCfg.baseUrl=g('ai_baseUrl'); aiCfg.apiKey=g('ai_apiKey'); aiCfg.model=g('ai_model');
+    if(!aiCfg.baseUrl||!aiCfg.apiKey){ toast('请填写接口地址和 API Key，否则将保持演示模式'); aiCfg.mode='demo'; }
+    else if(!/^https?:\/\//.test(aiCfg.baseUrl)){ toast('接口地址需以 http(s):// 开头'); aiCfg.mode='demo'; }
+    saveAiCfg();
+  }
+  syncAIMode(); setAIStatus(); closeAISettings();
+  toast(AI_MODE==='ai'?'已连接真实 AI · '+aiCfg.model:'演示模式 · 不调用 AI');
+  // 若正在 AI 视图，刷新当前视图状态
+  if(document.getElementById('view-match')?.classList.contains('active')){ /* 匹配视图无需重跑，下一次操作按新模式执行 */ }
+}
+async function unlockWB(){
+  const input=document.getElementById('wb_gate');
+  const msg=document.getElementById('wbGateMsg');
+  if(!input) return;
+  const v=input.value.trim();
+  if(!v){ msg.textContent='请输入访问码'; return; }
+  const hex=await sha256hex(v);
+  if(hex===WB_GATE_HASH){
+    aiCfg.wbUnlocked=true; aiCfg.mode='wb'; saveAiCfg(); syncAIMode(); setAIStatus();
+    toast('已解锁 WorkBuddy 网关（本设备记住解锁状态）'); openAISettings();
+  }else{
+    msg.textContent='访问码不正确';
+  }
+}
+function lockWB(){ aiCfg.wbUnlocked=false; if(aiCfg.mode==='wb')aiCfg.mode='demo'; saveAiCfg(); syncAIMode(); setAIStatus(); openAISettings(); toast('WorkBuddy 网关已上锁'); }
+async function sha256hex(s){
+  if(typeof crypto!=='undefined' && crypto.subtle){
+    const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));
+    return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+  }
+  return null;
 }
 function aiFail(e){
   aiError=true; AI_MODE='demo'; setAIStatus();
@@ -756,7 +889,7 @@ function aiFail(e){
   if(code==='capability_disabled') msg='AI 能力未开启';
   else if(code==='quota_rate_limited') msg='调用过于频繁，请稍后重试';
   else if(code && code.indexOf('quota_')===0) msg='积分额度不足';
-  else if(code && code.indexOf('auth_')===0) msg='访问校验失败，请通过在线链接打开';
+  else if(code && code.indexOf('auth_')===0) msg = (aiCfg.mode==='wb') ? '访问校验失败，请通过在线链接打开' : 'API Key 校验失败，请检查设置';
   else if(code && (code.indexOf('gateway_')===0||code.indexOf('model_')===0)) msg='模型服务暂时不可用';
   else if(e && e.message) msg+='：'+e.message.slice(0,60);
   toast(msg+'，已临时切到演示模式');
